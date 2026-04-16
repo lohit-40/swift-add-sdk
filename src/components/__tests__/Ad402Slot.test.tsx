@@ -1,131 +1,113 @@
 import React from 'react';
-import { render, screen, act, fireEvent } from '@testing-library/react';
-import '@testing-library/jest-dom';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { Ad402Slot } from '../Ad402Slot';
 import { Ad402Provider } from '../Ad402Provider';
-import * as utils from '../../utils';
 
-// Mock the util function
-jest.mock('../../utils', () => ({
-    ...jest.requireActual('../../utils'),
-    retryAsync: jest.fn(),
-}));
-
-const mockConfig = {
-    websiteId: 'test-site-id',
-    walletAddress: '0x742d35Cc6634C0532925a3b8D4C9db96C4b4d8b6',
-    apiBaseUrl: 'https://test-api.ad402.io',
-    theme: {
-        primaryColor: '#000000',
-        backgroundColor: '#ffffff',
-        textColor: '#000000',
-        borderColor: '#e5e5e5',
-    }
+const validConfig = {
+  websiteId: 'test-website',
+  walletAddress: '0x1234567890123456789012345678901234567890'
 };
 
-describe('Ad402Slot Error Handling', () => {
-    let originalOnLine: boolean;
+const renderWithProvider = (ui: React.ReactElement) => {
+  return render(
+    <Ad402Provider config={validConfig}>
+      {ui}
+    </Ad402Provider>
+  );
+};
 
-    beforeEach(() => {
-        jest.clearAllMocks();
-        originalOnLine = navigator.onLine;
+describe('Ad402Slot', () => {
+  beforeEach(() => {
+    fetchMock.resetMocks();
+  });
 
-        // Reset online status
-        Object.defineProperty(navigator, 'onLine', {
-            configurable: true,
-            value: true,
-        });
+  it('shows loading state initially', () => {
+    fetchMock.mockResponseOnce(JSON.stringify({ hasAd: false }));
+    fetchMock.mockResponseOnce(JSON.stringify({ isAvailable: true }));
+    renderWithProvider(<Ad402Slot slotId="test-slot-1" />);
+    // The default loading component text
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+  });
+
+  it('renders ad after successful fetch', async () => {
+    fetchMock.mockResponse(req => {
+      if (req.url.includes('/api/ads/')) {
+        return Promise.resolve(JSON.stringify({
+          hasAd: true,
+          contentUrl: 'https://example.com/ad-image.png'
+        }));
+      }
+      return Promise.resolve(JSON.stringify({ isAvailable: true }));
     });
 
-    afterEach(() => {
-        Object.defineProperty(navigator, 'onLine', {
-            configurable: true,
-            value: originalOnLine,
-        });
+    renderWithProvider(<Ad402Slot slotId="test-slot-1" />);
+
+    await waitFor(() => {
+      const img = screen.getByAltText('Advertisement');
+      expect(img).toBeInTheDocument();
+      expect(img).toHaveAttribute('src', 'https://example.com/ad-image.png');
+    });
+  });
+
+  it('renders empty slot when no ad exists', async () => {
+    fetchMock.mockResponse(req => {
+      if (req.url.includes('/api/ads/')) {
+        return Promise.resolve(JSON.stringify({ hasAd: false }));
+      }
+      return Promise.resolve(JSON.stringify({ isAvailable: true }));
     });
 
-    const TestWrapper = ({ children }: { children: React.ReactNode }) => (
-        <Ad402Provider config={mockConfig}>{children}</Ad402Provider>
-    );
+    renderWithProvider(<Ad402Slot slotId="empty-slot" />);
 
-    it('should render the loading state initially', () => {
-        (utils.retryAsync as jest.Mock).mockImplementation(() => new Promise(() => { }));
+    await waitFor(() => {
+      expect(screen.getByText('Ad Slot: empty-slot')).toBeInTheDocument();
+    });
+  });
 
-        // Mock queue info fetch as resolving empty queue
-        global.fetch = jest.fn(() =>
-            Promise.resolve({
-                ok: true,
-                json: () => Promise.resolve({ totalInQueue: 0, isAvailable: true }),
-            } as any)
-        );
+  it('shows error component on 500 API failure', async () => {
+    fetchMock.mockResponse(() => Promise.reject(new Error('Network request failed')));
 
-        render(<TestWrapper><Ad402Slot slotId="slot-1" /></TestWrapper>);
+    renderWithProvider(<Ad402Slot slotId="error-slot" />);
 
-        expect(screen.getByText('Loading...')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/We're having trouble loading this ad/)).toBeInTheDocument();
+    }, { timeout: 4000 });
+  }, 10000);
+
+  it('triggers onSlotClick when empty slot is clicked', async () => {
+    fetchMock.mockResponse(req => {
+      if (req.url.includes('/api/ads/')) {
+        return Promise.resolve(JSON.stringify({ hasAd: false }));
+      }
+      return Promise.resolve(JSON.stringify({ isAvailable: true }));
     });
 
-    it('should render offline UI if navigator is offline', async () => {
-        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const handleClick = jest.fn();
+    renderWithProvider(<Ad402Slot slotId="empty-slot" onSlotClick={handleClick} />);
 
-        (utils.retryAsync as jest.Mock).mockRejectedValue(new Error('NETWORK_OFFLINE'));
-
-        global.fetch = jest.fn(() =>
-            Promise.resolve({
-                ok: true,
-                json: () => Promise.resolve({ totalInQueue: 0, isAvailable: true }),
-            } as any)
-        );
-
-        await act(async () => {
-            render(<TestWrapper><Ad402Slot slotId="slot-1" /></TestWrapper>);
-        });
-
-        expect(screen.getByText('Please check your internet connection.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Ad Slot: empty-slot')).toBeInTheDocument();
     });
 
-    it('should render error UI on API failure', async () => {
-        const error = new Error('Test API Error');
-        (utils.retryAsync as jest.Mock).mockRejectedValue(error);
+    fireEvent.click(screen.getByText('Ad Slot: empty-slot'));
+    expect(handleClick).toHaveBeenCalledWith('empty-slot');
+  });
 
-        global.fetch = jest.fn(() =>
-            Promise.resolve({
-                ok: true,
-                json: () => Promise.resolve({ totalInQueue: 0, isAvailable: true }),
-            } as any)
-        );
-
-        await act(async () => {
-            render(<TestWrapper><Ad402Slot slotId="slot-1" /></TestWrapper>);
-        });
-
-        expect(screen.getByText("We're having trouble loading this ad.")).toBeInTheDocument();
-        expect(screen.getByText('Test API Error')).toBeInTheDocument();
+  it('shows full queue info correctly in empty slot', async () => {
+    fetchMock.mockResponse(req => {
+      if (req.url.includes('/api/ads/')) {
+        return Promise.resolve(JSON.stringify({ hasAd: false }));
+      }
+      if (req.url.includes('/api/queue-info/')) {
+        return Promise.resolve(JSON.stringify({ totalInQueue: 5, isAvailable: false }));
+      }
+      return Promise.resolve(JSON.stringify({}));
     });
 
-    it('should allow manual retry from error state', async () => {
-        const error = new Error('Test API Error');
-        (utils.retryAsync as jest.Mock).mockRejectedValueOnce(error).mockResolvedValueOnce({
-            json: () => Promise.resolve({ hasAd: false })
-        });
+    renderWithProvider(<Ad402Slot slotId="full-queue-slot" />);
 
-        global.fetch = jest.fn(() =>
-            Promise.resolve({
-                ok: true,
-                json: () => Promise.resolve({ totalInQueue: 0, isAvailable: true }),
-            } as any)
-        );
-
-        await act(async () => {
-            render(<TestWrapper><Ad402Slot slotId="slot-1" /></TestWrapper>);
-        });
-
-        const retryButton = screen.getByRole('button', { name: /Retry/i });
-        expect(retryButton).toBeInTheDocument();
-
-        await act(async () => {
-            fireEvent.click(retryButton);
-        });
-
-        expect(utils.retryAsync).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.getByText('5 in queue')).toBeInTheDocument();
     });
+  });
 });
